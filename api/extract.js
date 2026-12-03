@@ -134,7 +134,13 @@ RULES:
     return supported.includes((m || "").toLowerCase()) ? m : "application/pdf";
   };
 
-  const buildBody = (pgs) => ({
+  // Time budget. Vercel kills this function at 45 s (vercel.json), so we stop
+  // waiting on the AI at 42 s and return a clear message instead of a crash page.
+  const startedAt = Date.now();
+  const BUDGET_MS = 42000;
+  const remaining = () => BUDGET_MS - (Date.now() - startedAt);
+
+  const buildBody = (pgs, thinkingOff) => ({
     contents: [{
       parts: [
         { text: pgs.length > 1
@@ -143,36 +149,71 @@ RULES:
         ...pgs.map(p => ({ inline_data: { mime_type: normMime(p.mime), data: p.base64 } }))
       ]
     }],
-    generationConfig: { temperature: 0, maxOutputTokens: 8192 }
+    // Reading a document does not need long "thinking"; switching it off is the
+    // biggest speed-up. If the model rejects the setting we retry without it.
+    generationConfig: thinkingOff
+      ? { temperature: 0, maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 0 } }
+      : { temperature: 0, maxOutputTokens: 8192 }
   });
 
   const MODELS = (process.env.GEMINI_MODEL || "gemini-3.6-flash,gemini-2.0-flash,gemini-1.5-flash,gemini-1.5-pro").split(",").map(s => s.trim());
+  const approxBytes = pageList.reduce((n, p) => n + (p.base64 || "").length, 0);
 
-  const callGemini = async (pgs, model) => {
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildBody(pgs))
+  // One call to Gemini with its own timeout. Never throws for a timeout:
+  // returns { timedOut: true } so the caller can answer in plain language.
+  const callGemini = async (pgs, model, thinkingOff) => {
+    const t0 = Date.now();
+    const limit = Math.min(30000, remaining() - 1000);
+    let result;
+    if (limit < 3000) {
+      result = { status: 0, ok: false, body: {}, timedOut: true };
+    } else {
+      try {
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildBody(pgs, thinkingOff)),
+            signal: AbortSignal.timeout(limit),
+          }
+        );
+        const body = await r.json().catch(() => ({}));
+        result = { status: r.status, ok: r.ok, body };
+      } catch (e) {
+        const timedOut = e && (e.name === "TimeoutError" || e.name === "AbortError");
+        result = { status: 0, ok: false, body: {}, timedOut, netError: timedOut ? "" : String(e && e.message || e) };
       }
-    );
-    const body = await r.json().catch(() => ({}));
-    return { status: r.status, ok: r.ok, body };
+    }
+    // One log line per AI call — never the URL or key.
+    console.log(JSON.stringify({ fn: "extract", model, mode: mode || "default", status: result.status,
+      timedOut: !!result.timedOut, ms: Date.now() - t0, pages: pgs.length, approxBytes, thinkingOff: !!thinkingOff }));
+    return result;
   };
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const TIMEOUT_MSG = "The AI took too long to read this document. Please tap Try again. If it keeps happening, upload a smaller file or fewer pages, or enter the details manually.";
 
   try {
     // Try each model in the chain — a 404 means that model is retired, move on
     let attempt = null, usedModel = null;
     const failLog = [];
     for (const model of MODELS) {
-      attempt = await callGemini(pageList, model);
+      attempt = await callGemini(pageList, model, true);
+      // Model did not accept the "no thinking" setting — same model, plain request.
+      if (attempt.status === 400 && /think/i.test(JSON.stringify(attempt.body))) {
+        attempt = await callGemini(pageList, model, false);
+      }
       failLog.push({ model, status: attempt.status, message: attempt.body?.error?.message || "" });
-      if (attempt.status === 404) continue;   // model retired — try next
+      if (attempt.timedOut) break;                       // out of time or AI too slow
+      if (attempt.status === 404 && remaining() > 10000) continue;   // model retired — try next
       usedModel = model;
       break;
+    }
+    if (attempt && attempt.timedOut) {
+      return res.status(200).json({ data: null, error: TIMEOUT_MSG });
+    }
+    if (attempt && attempt.netError) {
+      return res.status(200).json({ data: null, error: "Could not reach the AI service. Please tap Try again in a moment." });
     }
     if (!attempt || attempt.status === 404) {
       const detail = failLog.map(f => `${f.model}: ${f.status}${f.message ? " — " + f.message : ""}`).join(" | ");
@@ -180,12 +221,6 @@ RULES:
         data: null,
         error: `All Gemini models returned 404. This usually means the API key isn't a valid Generative Language API key (Console-issued keys need the "Generative Language API" enabled, or use a key from aistudio.google.com instead), or GEMINI_MODEL env var has bad values. Details: ${detail}`
       });
-    }
-
-    // Rate limited — short wait only (4s safe within 45s Vercel budget)
-    if (attempt.status === 429) {
-      await sleep(4000);
-      attempt = await callGemini(pageList, usedModel);
     }
 
     // Auth / key error
@@ -196,7 +231,7 @@ RULES:
       });
     }
 
-    // Still rate limited after retry
+    // Rate limited — answer straight away; the browser waits and retries
     if (attempt.status === 429) {
       return res.status(200).json({
         data: null,
