@@ -978,8 +978,10 @@ function S3_BL({ filing, update, onNext, onBack, onNavigate }) {
   const set = (k, v) => setBl(p => ({ ...p, [k]: v }));
 
   const [uploadError, setUploadError] = useState("");
+  const lastPayload = useRef(null);
 
   const onUpload = async (payload) => {
+    lastPayload.current = payload;
     setLoading(true);
     setUploadError("");
     try {
@@ -991,7 +993,7 @@ function S3_BL({ filing, update, onNext, onBack, onNavigate }) {
       const d = await safeJson(r);
 
       if (d.error) {
-        setUploadError(`Could not read document: ${d.error}. Please enter details manually below.`);
+        setUploadError(`Could not read document: ${String(d.error).replace(/[.\s]+$/, "")}. You can also enter the details manually below.`);
       } else if (d.data) {
         const x = d.data;
         // Fill any field that came back non-empty — preserve existing manual entries otherwise
@@ -1042,6 +1044,15 @@ function S3_BL({ filing, update, onNext, onBack, onNavigate }) {
           <div style={{ padding: "10px 14px", background: "#FEF2F2", border: `1px solid #FECACA`,
             borderRadius: 8, fontSize: 12, color: T.red, marginBottom: 12 }}>
             {uploadError}
+            {lastPayload.current && !loading && (
+              <div style={{ marginTop: 8 }}>
+                <button onClick={() => onUpload(lastPayload.current)}
+                  style={{ padding: "6px 14px", borderRadius: 6, border: `1px solid ${T.red}`,
+                    background: "#fff", color: T.red, fontWeight: 600, fontSize: 12, cursor: "pointer" }}>
+                  Try again
+                </button>
+              </div>
+            )}
           </div>
         )}
         <div style={{ textAlign: "center", fontSize: 12, color: T.muted, marginBottom: 16 }}>or enter manually</div>
@@ -1113,7 +1124,9 @@ function S4_Invoices({ filing, update, onNext, onBack, onNavigate }) {
     }, 1000);
   };
 
+  const lastPayload = useRef(null);
   const doExtract = async (payload, isRetry = false) => {
+    lastPayload.current = payload;
     const name = payload.name;
     setLoading(true);
     setUploadError("");
@@ -1246,6 +1259,15 @@ function S4_Invoices({ filing, update, onNext, onBack, onNavigate }) {
             {countdown > 0
               ? `⏳ Rate limit reached — retrying automatically in ${countdown}s. Please wait.`
               : uploadError}
+            {countdown <= 0 && uploadError && lastPayload.current && !loading && (
+              <div style={{ marginTop: 8 }}>
+                <button onClick={() => doExtract(lastPayload.current)}
+                  style={{ padding: "6px 14px", borderRadius: 6, border: `1px solid ${T.red}`,
+                    background: "#fff", color: T.red, fontWeight: 600, fontSize: 12, cursor: "pointer" }}>
+                  Try again
+                </button>
+              </div>
+            )}
           </div>
         )}
         <button onClick={() => setInvoices(p => [...p, {
