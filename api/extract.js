@@ -110,7 +110,7 @@ Use this exact structure:
           "srNo": "1",
           "description": "full item description exactly as printed",
           "quantity": "",
-          "unit": "",
+          "unit": "Indian customs UQC code — see list below",
           "unitPrice": "",
           "amount": "",
           "hsCode": ""
@@ -126,7 +126,17 @@ RULES:
 - If the document has both transport and invoice info, fill everything.
 - Copy values EXACTLY as printed. Never invent values.
 - If a field is not in the document, use empty string.
-- lineItems must have every single row — do not summarise or combine rows.`;
+- lineItems must have every single row — do not summarise or combine rows.
+- "unit" must be a standard Indian Customs UQC (Unit Quantity Code). Convert whatever the invoice says into the correct UQC code from this list:
+  NOS (Numbers/Pieces), KGS (Kilograms), MTS (Metric Tonnes), GMS (Grams),
+  LTR (Litres), KLR (Kilolitres), CBM (Cubic Metres), MTR (Metres),
+  SQM (Square Metres), SQF (Square Feet), ROL (Rolls), SET (Sets),
+  DOZ (Dozens), GRS (Gross), PAC (Packs), PRS (Pairs), CTN (Cartons),
+  BAG (Bags), BOX (Boxes), DRM (Drums), BTL (Bottles), CMS (Centimetres),
+  CCM (Cubic Centimetres), BOU (Billion Units), MLC (Millilitres),
+  QTL (Quintals), TBS (Tablets), THO (Thousands), TON (Tonnes), UNT (Units)
+  Examples: "1 set" → quantity "1", unit "SET". "500 pcs" → quantity "500", unit "NOS". "25.5 kg" → quantity "25.5", unit "KGS". "10 metres" → quantity "10", unit "MTR".
+  If the invoice says "sets" but the goods are individual items (like a machine, an instrument, a component), prefer "NOS". Use "SET" only when the item is genuinely a set of multiple things packaged together.`;
 
   const normMime = (m) => {
     const supported = ["application/pdf", "image/jpeg", "image/jpg", "image/png",
