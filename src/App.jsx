@@ -5977,8 +5977,8 @@ function QueryDraftPanel({ job, filing, onClose }) {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fileBase64: base64, mimeType: file.type, mode: "query" }),
       });
-      const d = await r.json();
-      if (d.error) { setError(d.error); }
+      const d = await safeJson(r);
+      if (d.error) { setError(String(d.error).replace(/[.\s]+$/, "")); }
       else if (d.data?.queryText) {
         setQueryText(d.data.queryText);
         setExtractedMeta({
@@ -6006,15 +6006,78 @@ function QueryDraftPanel({ job, filing, onClose }) {
   const generate = async () => {
     setLoading(true); setError(""); setDraft("");
     try {
-      const classifications = (filing?.invoices || []).flatMap(inv =>
-        (inv.lineItems || []).map(li => ({
-          description: li.description,
-          cth: li.proposedCth,
-          headingDescription: li.headingDescription || "",
-          reasoning: li.reasoning || "",
-          confidence: li.confidence || "",
-        }))
+      const bl = filing?.blData || {};
+      const invoices = filing?.invoices || [];
+
+      // Build rich classification data with notification info
+      const classifications = invoices.flatMap(inv =>
+        (inv.lineItems || []).map(li => {
+          const d = getDuty(li.proposedCth);
+          const wv = li.waiver?.active;
+          const notification = wv
+            ? `${li.waiver.notifNo || "—"} Sr.${li.waiver.serial || "—"} — ${li.waiver.reason || "Exemption"}`
+            : (d.src || "").includes("Assessed") ? "Per assessed BE"
+            : "";
+          return {
+            description: li.description,
+            cth: li.proposedCth,
+            headingDescription: li.headingDescription || "",
+            reasoning: li.reasoning || "",
+            confidence: li.confidence || "",
+            notification,
+            dutySource: d.src || "",
+          };
+        })
       );
+
+      // Per-item duty breakdown
+      const dutyDetails = invoices.flatMap(inv =>
+        (inv.lineItems || []).map(li => {
+          const d = getDutyNum(li.proposedCth);
+          const wv = li.waiver?.active;
+          return {
+            description: li.description,
+            cth: li.proposedCth,
+            bcdRate: (wv ? (li.waiver.effectiveRate || "0") : d.bcd) + "%",
+            igstRate: (wv && li.waiver.effectiveIgst !== undefined ? li.waiver.effectiveIgst : d.igst) + "%",
+            waiverActive: !!wv,
+            waiverNotif: wv ? `${li.waiver.notifNo || ""} Sr.${li.waiver.serial || ""}` : "",
+          };
+        })
+      );
+
+      // Valuation summary from first invoice
+      const firstInv = invoices[0] || {};
+      const valuationBreakdown = {
+        currency: firstInv.currency || bl.currency || "USD",
+        invoiceValue: firstInv.invoiceValue || "",
+        incoterm: firstInv.incoterm || bl.incoterm || "",
+        freight: firstInv.freight || "",
+        insurance: firstInv.insurance || "",
+        insuranceDefaulted: firstInv.insurance === undefined || firstInv.insurance === "",
+      };
+
+      // Document list
+      const documentList = [];
+      if (bl.blAwbNumber) documentList.push(`BL/AWB: ${bl.blAwbNumber} dt. ${bl.blAwbDate || ""}`);
+      invoices.forEach((inv, i) => {
+        if (inv.invoiceNumber) documentList.push(`Invoice ${i + 1}: ${inv.invoiceNumber} dt. ${inv.invoiceDate || ""}`);
+      });
+      if (filing?.docs) Object.entries(filing.docs).forEach(([k, v]) => {
+        if (v?.fileName) documentList.push(`${k}: ${v.fileName}`);
+      });
+      (filing?.techWriteups || []).forEach(tw => {
+        if (tw.fileName) documentList.push(`Technical Write-up: ${tw.fileName}`);
+      });
+      if (filing?.tdsFiles) Object.entries(filing.tdsFiles).forEach(([k, files]) => {
+        (files || []).forEach(f => { if (f.fileName) documentList.push(`TDS (${k}): ${f.fileName}`); });
+      });
+
+      // Invoice summary
+      const invoiceSummary = invoices.map((inv, i) =>
+        `Invoice ${i + 1}: ${inv.invoiceNumber || "—"} · ${inv.currency || ""} ${inv.invoiceValue || "—"} · ${(inv.lineItems || []).length} items · ${inv.shipperName || "—"}`
+      ).join("\n");
+
       const P = loadProfile();
       const r = await fetch("/api/queryDraft", {
         method: "POST",
@@ -6023,14 +6086,25 @@ function QueryDraftPanel({ job, filing, onClose }) {
           filingRef: job?.filingRef || filing?.id,
           importer: job?.clientName || filing?.iecResult?.name,
           iec: job?.iec || filing?.iec,
-          blAwbNumber: job?.blAwbNumber || filing?.blData?.blAwbNumber,
+          blAwbNumber: bl.blAwbNumber || job?.blAwbNumber || "",
+          beNumber: extractedMeta?.beOrSbNumber || job?.beNumber || "",
+          beDate: extractedMeta?.queryDate || "",
           classifications,
-          dutyFigures: filing?.dutyFigures || null,
+          dutyDetails,
           queryText,
           chaFirm: P.firmName,
+          chaLicence: P.licenceNo || "",
+          portOfDischarge: bl.portOfDischarge || "",
+          valuationBreakdown,
+          referenceItems: filing?.referenceItems || [],
+          documentList,
+          countryOfOrigin: bl.countryOfOrigin || "",
+          incoterm: firstInv.incoterm || bl.incoterm || "",
+          vessel: bl.vessel || "",
+          invoiceSummary,
         }),
       });
-      const d = await r.json();
+      const d = await safeJson(r);
       if (d.error) setError(d.error);
       else setDraft(d.draft || "");
     } catch (e) { setError(e.message); }
